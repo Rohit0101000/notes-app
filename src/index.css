@@ -249,3 +249,74 @@ mark { background: color-mix(in srgb, var(--accent) 55%, transparent); color: in
 .md-check.done span { color: var(--ink-3); text-decoration: line-through; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- line editor ---------- */
+.lines { min-height: 45vh; padding-bottom: 40px; cursor: text; }
+.line { display: flex; align-items: flex-start; gap: 10px; }
+.line-field { position: relative; flex: 1; }
+.line textarea { display: block; width: 100%; border: 0; outline: 0; background: none; resize: none; overflow: hidden; padding: 3px 0; font-size: 17px; line-height: 1.6; color: var(--ink); }
+.line textarea::placeholder { color: var(--ink-3); }
+.line-rich { display: none; position: absolute; inset: 0; padding: 3px 0; font-size: 17px; line-height: 1.6; pointer-events: none; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+.line-field:not(:focus-within):has(.line-rich) textarea { color: transparent; }
+.line-field:not(:focus-within) .line-rich { display: block; }
+.line.k-h textarea, .line.k-h .line-rich { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; padding-top: 10px; }
+.line .mark { flex: none; min-width: 16px; padding-top: 3px; line-height: 1.6; font-size: 17px; font-weight: 800; color: var(--ink-3); text-align: right; }
+.cbox { flex: none; width: 24px; height: 24px; margin-top: 6px; border-radius: 8px; border: 2px solid var(--ink-3); display: grid; place-items: center; transition: background 0.15s, border-color 0.15s; position: relative; }
+.cbox::before { content: ''; position: absolute; inset: -10px; } /* bigger tap area */
+.cbox.on { background: var(--ink); border-color: var(--ink); }
+.cbox.on::after { content: ''; width: 6px; height: 11px; border: solid var(--paper); border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+.line.done textarea, .line.done .line-rich { color: var(--ink-3); text-decoration: line-through; }
+.line-field:not(:focus-within):has(.line-rich) textarea { color: transparent !important; }
+
+/* ---------- reminders ---------- */
+.ed-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.remind-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ink, var(--text)) 10%, transparent); color: var(--ink, var(--text)); }
+.remind-chip.due { background: var(--accent); color: var(--on-accent); }
+.remind-chip.small { font-size: 12px; padding: 3px 8px; }
+.remind-now { display: flex; align-items: center; gap: 10px; margin: 0 8px 6px; padding: 14px 16px; border-radius: 16px; background: var(--accent); color: var(--on-accent); font-weight: 800; font-size: 17px; }
+.sheet-row small { display: block; font-size: 13px; font-weight: 500; color: var(--text-3); margin-top: 2px; }
+a.sheet-row { text-decoration: none; text-align: left; }
+.group-label.tight { margin: 12px 8px 6px; }
+.picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 4px 10px; }
+.pick { text-align: left; padding: 14px; border-radius: 16px; background: var(--surface-2); display: flex; flex-direction: column; gap: 2px; }
+.pick b { font-size: 15px; }
+.pick span { font-size: 13px; color: var(--text-2); }
+.pick:active { background: var(--accent); color: var(--on-accent); }
+.custom-time { display: flex; gap: 8px; padding: 0 4px; }
+.custom-time input { flex: 1; height: 52px; border-radius: 16px; border: 1.5px solid var(--line); background: var(--surface-2); padding: 0 12px; font-size: 16px; color: var(--text); }
+.btn.primary { background: var(--accent); color: var(--on-accent); padding: 0 22px; }
+
+/* ---------- lock ---------- */
+.lock { min-height: 100dvh; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: calc(var(--safe-t) + 48px) 24px calc(var(--safe-b) + 24px); background: var(--bg); }
+.lock-top { text-align: center; }
+.lock-logo { width: 72px; height: 72px; margin: 0 auto 18px; border-radius: 24px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; transform: rotate(-6deg); }
+.lock h2 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.03em; }
+.lock p { margin: 0; color: var(--text-2); }
+.lock-foot { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.lock-link { padding: 10px 16px; font-weight: 700; color: var(--text-2); border-radius: 12px; }
+.lock-link.strong { color: var(--accent-ink); }
+.pinpad { width: 100%; max-width: 320px; margin: 0 auto; }
+.pin-dots { display: flex; justify-content: center; gap: 18px; margin: 12px 0 28px; }
+.pin-dots span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--text-3); transition: all 0.12s; }
+.pin-dots span.on { background: var(--accent); border-color: var(--accent); transform: scale(1.1); }
+.pin-dots.shake { animation: shake 0.35s; }
+.pin-dots.shake span { border-color: var(--danger); }
+@keyframes shake { 20%, 60% { transform: translateX(-10px); } 40%, 80% { transform: translateX(10px); } }
+.keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; justify-items: center; }
+.keys button { width: 76px; height: 76px; border-radius: 50%; background: var(--surface); font-size: 28px; font-weight: 600; box-shadow: var(--shadow); }
+.keys button:active { background: var(--accent); color: var(--on-accent); }
+.keys .key-del { background: none; box-shadow: none; font-size: 24px; color: var(--text-2); }
+.sheet .pinpad { padding-bottom: 8px; }
+.sheet-info.center { text-align: center; color: var(--danger); }
+
+/* ---------- settings extras ---------- */
+.switch { flex: none; width: 50px; height: 30px; border-radius: 999px; background: var(--surface-2); position: relative; transition: background 0.2s; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 0.2s; }
+.switch.on { background: var(--accent); }
+.switch.on::after { transform: translateX(20px); }
+.group-row.col { flex-direction: column; align-items: stretch; gap: 8px; padding-top: 14px; padding-bottom: 10px; }
+.seg.mini { padding: 0; }
+.seg.mini button { height: 38px; font-size: 14px; background: var(--surface-2); }
+.seg.mini button.on { background: var(--text); color: var(--bg); }
+.group-row.danger-text { color: var(--danger); }
+.fmt-bar .fmt-done { background: var(--accent); color: var(--on-accent); }

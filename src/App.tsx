@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as db from './db'
 import { ACCENTS, NOTE_COLORS, type Accent, type Note, type NoteColor, type SortKey, type Theme, type View } from './types'
-import { Rendered, checklistProgress, continueList, preview, toggleLine } from './markdown'
+import { checklistProgress, preview } from './markdown'
+import { LineEditor, parseLines, serialize, type Line, type LineEditorHandle } from './LineEditor'
+import { askNotify, calendarLink, notify, quickPicks, reminderLabel, toLocalInput } from './reminders'
+import { LockScreen, PinPad, biometricsAvailable, enrollBiometric, makeLock, readLock, writeLock, type LockConfig } from './Lock'
 import {
-  IconBack, IconCheck, IconCopy, IconGrid, IconPalette, IconRows, IconChecklist, IconDownload, IconList, IconMore, IconNotes, IconNumbered, IconPin,
+  IconBack, IconBell, IconCalendar, IconLock, IconCheck, IconCopy, IconGrid, IconPalette, IconRows, IconChecklist, IconDownload, IconList, IconMore, IconNotes, IconNumbered, IconPin,
   IconPlus, IconRestore, IconSearch, IconSettings, IconSort, IconTag, IconTrash, IconUpload, IconX,
 } from './icons'
 
@@ -124,6 +127,8 @@ export default function App() {
   const [accent, setAccent] = useLocal<Accent>('notes.accent', 'sunflower')
   const [view, setView] = useLocal<View>('notes.view', 'grid')
   const [toast, setToast] = useState<Toast>(null)
+  const [lockCfg, setLockCfg] = useState<LockConfig | null>(readLock)
+  const [locked, setLocked] = useState(() => !!readLock())
   const toastTimer = useRef<number>(undefined)
   useKeyboardInset()
 
@@ -194,6 +199,54 @@ export default function App() {
     go('note/' + n.id + '?new')
   }
 
+  // ----- reminders: fire due ones while the app is open (and on open, for missed ones)
+  const fired = useRef(new Set<string>())
+  useEffect(() => {
+    if (!notes) return
+    const check = () => {
+      const now = Date.now()
+      for (const n of notes) {
+        if (!n.remindAt || n.reminded || n.deletedAt || n.remindAt > now || fired.current.has(n.id)) continue
+        fired.current.add(n.id)
+        notify(n)
+        save({ ...n, reminded: true })
+        showToast({ msg: `Reminder: ${n.title || 'Untitled'}`, action: { label: 'Open', run: () => go('note/' + n.id) } })
+      }
+    }
+    check()
+    const t = setInterval(check, 15000)
+    return () => clearInterval(t)
+  }, [notes, save, showToast])
+
+  // ----- app lock
+  const hiddenAt = useRef(0)
+  useEffect(() => {
+    const on = () => {
+      if (document.hidden) hiddenAt.current = Date.now()
+      else {
+        const c = readLock()
+        if (c && hiddenAt.current && Date.now() - hiddenAt.current >= c.after * 1000) setLocked(true)
+      }
+    }
+    document.addEventListener('visibilitychange', on)
+    return () => document.removeEventListener('visibilitychange', on)
+  }, [])
+
+  if (locked && lockCfg)
+    return (
+      <div className="app">
+        <LockScreen
+          config={lockCfg}
+          onUnlock={() => setLocked(false)}
+          onErase={async () => {
+            writeLock(null)
+            await new Promise((r) => { const q = indexedDB.deleteDatabase('notes-app'); q.onsuccess = q.onerror = q.onblocked = r })
+            location.replace(location.pathname)
+          }}
+        />
+      </div>
+    )
+
   if (!notes) return <div className="app"><div className="loading" /></div>
 
   const active = notes.filter((n) => !n.deletedAt)
@@ -211,7 +264,7 @@ export default function App() {
             {route.name === 'trash' ? (
               <TrashScreen notes={trashed} save={save} destroy={destroy} showToast={showToast} />
             ) : route.name === 'settings' ? (
-              <SettingsScreen accent={accent} setAccent={setAccent} theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
+              <SettingsScreen lock={lockCfg} setLock={(c) => { writeLock(c); setLockCfg(c) }} accent={accent} setAccent={setAccent} theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
             ) : (
               <Home notes={active} sort={sort} setSort={setSort} view={view} setView={setView} save={save} trash={trash} />
             )}
@@ -442,7 +495,11 @@ function NoteCard({ note, q, onLongPress }: { note: Note; q: string; onLongPress
       )}
       <div className="card-foot">
         <div className="card-tags">{note.tags.slice(0, 3).map((t) => <Tag key={t} name={t} />)}</div>
-        <span className="date">{when(note.updatedAt)}</span>
+        {note.remindAt && !note.reminded ? (
+          <span className="remind-chip small"><IconBell size={12} /> {reminderLabel(note.remindAt)}</span>
+        ) : (
+          <span className="date">{when(note.updatedAt)}</span>
+        )}
       </div>
     </button>
   )
@@ -474,27 +531,18 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
 
 function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destroy: (id: string) => void; trash: (n: Note) => void; allTags: string[] }) {
   const [draft, setDraft] = useState(p.note)
-  const [editing, setEditing] = useState(p.isNew || !p.note.body)
+  const [lines, setLines] = useState<Line[]>(() => parseLines(p.note.body))
+  const [typing, setTyping] = useState(false)
   const [menu, setMenu] = useState(false)
   const [palette, setPalette] = useState(false)
+  const [remind, setRemind] = useState(false)
   const [tagInput, setTagInput] = useState<string | null>(null)
-  const ta = useRef<HTMLTextAreaElement>(null)
+  const body = useRef<LineEditorHandle>(null)
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const latest = useRef(draft)
   latest.current = draft
   const saveTimer = useRef<number>(undefined)
   const dirty = useRef(false)
-  const pendingSel = useRef<[number, number] | null>(null)
-
-  // Restore the cursor right after React writes a programmatic body change.
-  useLayoutEffect(() => {
-    const sel = pendingSel.current
-    if (sel && ta.current) {
-      ta.current.focus()
-      ta.current.setSelectionRange(sel[0], sel[1])
-      pendingSel.current = null
-    }
-  })
 
   const flush = useCallback(() => {
     clearTimeout(saveTimer.current)
@@ -513,6 +561,11 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
     saveTimer.current = window.setTimeout(flush, 400)
   }
 
+  const changeLines = (ls: Line[]) => {
+    setLines(ls)
+    update({ body: serialize(ls) })
+  }
+
   // Save on leave; drop a brand-new note that stayed empty.
   useEffect(() => {
     const onHide = () => flush()
@@ -529,83 +582,21 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
   }, [])
 
   useEffect(() => {
-    if (p.isNew) titleRef.current?.focus()
-  }, [p.isNew])
-
-  // Auto-grow textareas
-  useEffect(() => {
-    for (const el of [ta.current, titleRef.current]) {
-      if (!el) continue
-      el.style.height = 'auto'
-      el.style.height = el.scrollHeight + 'px'
+    if (p.isNew) {
+      if (p.note.body) body.current?.focusStart()
+      else titleRef.current?.focus()
     }
-  }, [draft.body, draft.title, editing])
+  }, [p.isNew, p.note.body])
+
+  useLayoutEffect(() => {
+    const el = titleRef.current
+    if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px' }
+  }, [draft.title])
 
   const back = () => {
     flush()
     if (pushed > 0) history.back()
     else go('', true)
-  }
-
-  const insert = (kind: 'h' | 'b' | 'i' | 'ul' | 'ol' | 'todo') => {
-    const el = ta.current
-    if (!el) return
-    const v = draft.body
-    const s = el.selectionStart
-    const e = el.selectionEnd
-    let next = v
-    let ns = s
-    let ne = e
-    if (kind === 'b' || kind === 'i') {
-      const mark = kind === 'b' ? '**' : '*'
-      const sel = v.slice(s, e) || (kind === 'b' ? 'bold' : 'italic')
-      next = v.slice(0, s) + mark + sel + mark + v.slice(e)
-      ns = s + mark.length
-      ne = ns + sel.length
-    } else {
-      const ls = v.lastIndexOf('\n', s - 1) + 1
-      const line = v.slice(ls, v.indexOf('\n', s) === -1 ? v.length : v.indexOf('\n', s))
-      const prefix = { h: '## ', ul: '- ', ol: '1. ', todo: '- [ ] ' }[kind]
-      const existing = line.match(/^(#{1,3} |- \[[ xX]\] |[-*] |\d+[.)] )/)
-      let stripped = line
-      let delta = 0
-      if (existing) {
-        stripped = line.slice(existing[0].length)
-        delta -= existing[0].length
-      }
-      const same = existing && existing[0].replace(/\d+/, '1').replace(/\[[xX]\]/, '[ ]').replace(/^#+ /, '## ') === prefix
-      const newLine = same ? stripped : prefix + stripped
-      if (!same) delta += prefix.length
-      next = v.slice(0, ls) + newLine + v.slice(ls + line.length)
-      ns = Math.max(ls, s + delta)
-      ne = Math.max(ls, e + delta)
-    }
-    pendingSel.current = [ns, ne]
-    update({ body: next })
-  }
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey) return
-    const el = e.currentTarget
-    if (el.selectionStart !== el.selectionEnd) return
-    const r = continueList(el.value, el.selectionStart)
-    if (!r) return
-    e.preventDefault()
-    pendingSel.current = [r.pos, r.pos]
-    update({ body: r.value })
-  }
-
-  // Android keyboards often skip keydown for Enter; handle list continuation via beforeinput too.
-  const onBeforeInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
-    const ne = e.nativeEvent as InputEvent
-    if (ne.inputType !== 'insertLineBreak' && !(ne.inputType === 'insertText' && ne.data === '\n')) return
-    const el = e.currentTarget
-    if (el.selectionStart !== el.selectionEnd) return
-    const r = continueList(el.value, el.selectionStart)
-    if (!r) return
-    e.preventDefault()
-    pendingSel.current = [r.pos, r.pos]
-    update({ body: r.value })
   }
 
   const addTag = (raw: string) => {
@@ -614,7 +605,14 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
     setTagInput(null)
   }
 
+  const setReminder = (at: number | null) => {
+    update({ remindAt: at, reminded: false })
+    if (at) askNotify()
+  }
+
   const suggestions = p.allTags.filter((t) => !draft.tags.includes(t) && (!tagInput || t.includes(tagInput.toLowerCase().replace(/^#/, '')))).slice(0, 6)
+  const words = draft.body.trim() ? draft.body.replace(/^\s*([-*] (\[[ xX]\] )?|#+ |\d+[.)] )/gm, '').trim().split(/\s+/).length : 0
+  const overdue = !!draft.remindAt && draft.remindAt < Date.now()
 
   return (
     <div className="editor" data-color={draft.color ?? 'none'}>
@@ -624,11 +622,9 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
         <button className={'icon-btn' + (draft.pinned ? ' accent' : '')} onClick={() => update({ pinned: !draft.pinned })} aria-label={draft.pinned ? 'Unpin' : 'Pin'} aria-pressed={draft.pinned}>
           <IconPin />
         </button>
+        <button className={'icon-btn' + (draft.remindAt ? ' accent' : '')} onClick={() => setRemind(true)} aria-label="Reminder"><IconBell /></button>
         <button className="icon-btn" onClick={() => setPalette(true)} aria-label="Note colour"><IconPalette /></button>
         <button className="icon-btn" onClick={() => setMenu(true)} aria-label="More"><IconMore /></button>
-        {editing && (
-          <button className="done-btn" onClick={() => { flush(); setEditing(false); (document.activeElement as HTMLElement)?.blur() }}>Done</button>
-        )}
       </header>
 
       <div className="ed-scroll">
@@ -642,16 +638,20 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
-              if (ta.current) ta.current.focus()
-              else {
-                setEditing(true)
-                requestAnimationFrame(() => ta.current?.focus())
-              }
+              body.current?.focusStart()
             }
           }}
-          onFocus={() => setEditing(true)}
+          onFocus={() => setTyping(true)}
+          onBlur={() => setTyping(false)}
         />
-        <div className="ed-meta">Edited {when(draft.updatedAt)}</div>
+        <div className="ed-meta">
+          <span>Edited {when(draft.updatedAt)}</span>
+          {draft.remindAt && (
+            <button className={'remind-chip' + (overdue ? ' due' : '')} onClick={() => setRemind(true)}>
+              <IconBell size={14} /> {reminderLabel(draft.remindAt)}
+            </button>
+          )}
+        </div>
 
         <div className="ed-tags">
           {draft.tags.map((t) => <Tag key={t} name={t} onRemove={() => update({ tags: draft.tags.filter((x) => x !== t) })} />)}
@@ -681,34 +681,22 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           </div>
         )}
 
-        {editing ? (
-          <textarea
-            ref={ta}
-            className="ed-body"
-            placeholder="Start writing…"
-            value={draft.body}
-            onChange={(e) => update({ body: e.target.value })}
-            onKeyDown={onKeyDown}
-            onBeforeInput={onBeforeInput}
-            autoFocus={!p.isNew}
-          />
-        ) : (
-          <div className="ed-view" onClick={() => setEditing(true)}>
-            {draft.body ? <Rendered body={draft.body} onToggle={(i) => update({ body: toggleLine(draft.body, i) })} /> : <p className="muted">Tap to write…</p>}
-          </div>
-        )}
+        <LineEditor ref={body} lines={lines} onChange={changeLines} onFocusChange={setTyping} placeholder="Start writing…" />
       </div>
 
-      {editing && (
-        <div className="fmt-bar" onMouseDown={(e) => e.preventDefault()}>
-          <button onClick={() => insert('h')} aria-label="Heading"><b>H</b></button>
-          <button onClick={() => insert('b')} aria-label="Bold"><b>B</b></button>
-          <button onClick={() => insert('i')} aria-label="Italic"><i style={{ fontFamily: 'Georgia, serif' }}>I</i></button>
-          <button onClick={() => insert('ul')} aria-label="Bullet list"><IconList /></button>
-          <button onClick={() => insert('ol')} aria-label="Numbered list"><IconNumbered /></button>
-          <button onClick={() => insert('todo')} aria-label="Checklist" className="accent"><IconChecklist /></button>
+      {typing && (
+        <div className="fmt-bar" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}>
+          <button onClick={() => body.current?.setKind('todo')} aria-label="Checklist" className="accent"><IconChecklist /></button>
+          <button onClick={() => body.current?.setKind('ul')} aria-label="Bullet list"><IconList /></button>
+          <button onClick={() => body.current?.setKind('ol')} aria-label="Numbered list"><IconNumbered /></button>
+          <button onClick={() => body.current?.setKind('h')} aria-label="Heading"><b>H</b></button>
+          <button onClick={() => body.current?.wrap('**', 'bold')} aria-label="Bold"><b>B</b></button>
+          <button onClick={() => body.current?.wrap('*', 'italic')} aria-label="Italic"><i style={{ fontFamily: 'Georgia, serif' }}>I</i></button>
+          <button className="fmt-done" onClick={() => { flush(); (document.activeElement as HTMLElement)?.blur(); setTyping(false) }} aria-label="Done"><IconCheck /></button>
         </div>
       )}
+
+      {remind && <ReminderSheet note={draft} onSet={setReminder} onClose={() => setRemind(false)} />}
 
       {palette && (
         <Sheet title="Note colour" onClose={() => setPalette(false)}>
@@ -721,6 +709,9 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           <button className="sheet-row" onClick={() => { update({ pinned: !draft.pinned }); setMenu(false) }}>
             <span>{draft.pinned ? 'Unpin from top' : 'Pin to top'}</span><IconPin size={20} />
           </button>
+          <button className="sheet-row" onClick={() => { setMenu(false); setRemind(true) }}>
+            <span>{draft.remindAt ? 'Change reminder' : 'Remind me'}</span><IconBell size={20} />
+          </button>
           <button className="sheet-row" onClick={() => { setMenu(false); setTagInput('') }}>
             <span>Add tag</span><IconTag size={20} />
           </button>
@@ -729,7 +720,7 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           </button>
           <div className="sheet-info">
             Created {new Date(draft.createdAt).toLocaleString()}<br />
-            {draft.body.trim() ? draft.body.trim().split(/\s+/).length : 0} words
+            {words} words
           </div>
           <button className="sheet-row danger" onClick={() => { flush(); setMenu(false); p.trash(latest.current); go('', true) }}>
             <span>Move to trash</span><IconTrash size={20} />
@@ -737,6 +728,110 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
         </Sheet>
       )}
     </div>
+  )
+}
+
+function ReminderSheet({ note, onSet, onClose }: { note: Note; onSet: (at: number | null) => void; onClose: () => void }) {
+  const [custom, setCustom] = useState(() => toLocalInput(note.remindAt ?? Date.now() + 3600000))
+  const at = note.remindAt
+  return (
+    <Sheet title={at ? 'Reminder' : 'Remind me'} onClose={onClose}>
+      {at ? (
+        <>
+          <div className="remind-now"><IconBell size={20} /><span>{reminderLabel(at)}</span></div>
+          <a className="sheet-row" href={calendarLink(note, at)} target="_blank" rel="noopener">
+            <span>Add to Google Calendar<small>For an alarm even when Notes is closed</small></span><IconCalendar size={20} />
+          </a>
+          <button className="sheet-row danger" onClick={() => onSet(null)}>
+            <span>Remove reminder</span><IconX size={20} />
+          </button>
+          <div className="group-label tight">Change to</div>
+        </>
+      ) : null}
+      <div className="picks">
+        {quickPicks().map((q) => (
+          <button key={q.label} className="pick" onClick={() => onSet(q.at)}>
+            <b>{q.label}</b><span>{reminderLabel(q.at)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="custom-time">
+        <input type="datetime-local" value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Pick a date and time" />
+        <button className="btn primary" onClick={() => { const t = new Date(custom).getTime(); if (t) onSet(t) }}>Set</button>
+      </div>
+    </Sheet>
+  )
+}
+
+function LockSettings({ lock, setLock, showToast }: { lock: LockConfig | null; setLock: (c: LockConfig | null) => void; showToast: (t: Toast) => void }) {
+  const [setup, setSetup] = useState<null | { step: 1 | 2; first?: string; err: number }>(null)
+  const [bioOk, setBioOk] = useState(false)
+  useEffect(() => { biometricsAvailable().then(setBioOk) }, [])
+
+  const toggleBio = async () => {
+    if (!lock) return
+    if (lock.credId) { setLock({ ...lock, credId: null }); return }
+    try {
+      const id = await enrollBiometric()
+      setLock({ ...lock, credId: id })
+      showToast({ msg: 'Fingerprint unlock is on' })
+    } catch {
+      showToast({ msg: 'Fingerprint setup was cancelled' })
+    }
+  }
+
+  const AFTER: [number, string][] = [[0, 'Right away'], [60, '1 min'], [300, '5 min']]
+
+  return (
+    <>
+      <div className="group-label">App lock</div>
+      <div className="group">
+        {!lock ? (
+          <button className="group-row" onClick={() => setSetup({ step: 1, err: 0 })}>
+            <span className="row-ic"><IconLock size={20} /></span><span className="grow">Lock with a PIN</span>
+          </button>
+        ) : (
+          <>
+            <div className="group-row static"><span className="row-ic"><IconLock size={20} /></span><span className="grow">PIN lock is on</span></div>
+            {bioOk && (
+              <button className="group-row" onClick={toggleBio} role="switch" aria-checked={!!lock.credId}>
+                <span>Unlock with fingerprint</span><span className={'switch' + (lock.credId ? ' on' : '')} />
+              </button>
+            )}
+            <div className="group-row static col">
+              <span>Lock again after leaving the app</span>
+              <div className="seg mini">
+                {AFTER.map(([v, l]) => (
+                  <button key={v} className={lock.after === v ? 'on' : ''} onClick={() => setLock({ ...lock, after: v })}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <button className="group-row" onClick={() => setSetup({ step: 1, err: 0 })}><span>Change PIN</span></button>
+            <button className="group-row danger-text" onClick={() => { setLock(null); showToast({ msg: 'App lock is off' }) }}><span>Turn off app lock</span></button>
+          </>
+        )}
+      </div>
+      <p className="foot-note">The lock keeps other people out of the app on your phone. If you forget the PIN, the only way in is to erase your notes, so keep a backup.</p>
+
+      {setup && (
+        <Sheet title={setup.step === 1 ? 'Choose a 4-digit PIN' : 'Enter it again'} onClose={() => setSetup(null)}>
+          {setup.err > 0 && setup.step === 1 && <p className="sheet-info center">The PINs didn't match. Try again.</p>}
+          <PinPad
+            key={setup.step}
+            error={setup.step === 1 ? 0 : setup.err}
+            onDone={async (pin) => {
+              if (setup.step === 1) setSetup({ step: 2, first: pin, err: setup.err })
+              else if (pin === setup.first) {
+                const c = await makeLock(pin, lock)
+                setLock(c)
+                setSetup(null)
+                showToast({ msg: lock ? 'PIN changed' : 'App lock is on' })
+              } else setSetup({ step: 1, err: setup.err + 1 })
+            }}
+          />
+        </Sheet>
+      )}
+    </>
   )
 }
 
@@ -802,7 +897,7 @@ function TrashScreen({ notes, save, destroy, showToast }: { notes: Note[]; save:
 
 /* ---------- Settings ---------- */
 
-function SettingsScreen(p: { accent: Accent; setAccent: (a: Accent) => void; theme: Theme; setTheme: (t: Theme) => void; sort: SortKey; setSort: (s: SortKey) => void; notes: Note[]; setNotes: (n: Note[]) => void; showToast: (t: Toast) => void }) {
+function SettingsScreen(p: { lock: LockConfig | null; setLock: (c: LockConfig | null) => void; accent: Accent; setAccent: (a: Accent) => void; theme: Theme; setTheme: (t: Theme) => void; sort: SortKey; setSort: (s: SortKey) => void; notes: Note[]; setNotes: (n: Note[]) => void; showToast: (t: Toast) => void }) {
   const file = useRef<HTMLInputElement>(null)
 
   const exportAll = () => {
@@ -864,6 +959,8 @@ function SettingsScreen(p: { accent: Accent; setAccent: (a: Accent) => void; the
           </button>
         ))}
       </div>
+
+      <LockSettings lock={p.lock} setLock={p.setLock} showToast={p.showToast} />
 
       <div className="group-label">Backup</div>
       <div className="group">

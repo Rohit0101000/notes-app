@@ -18,6 +18,8 @@ export interface Note {
   tags: string[]
   pinned: boolean
   color?: NoteColor
+  remindAt?: number | null
+  reminded?: boolean
   createdAt: number
   updatedAt: number
   deletedAt: number | null
