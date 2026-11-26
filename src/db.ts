@@ -63,6 +63,7 @@ export function parseBackup(text: string): Note[] {
       body: String(n.body ?? ''),
       tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
       pinned: !!n.pinned,
+      color: typeof n.color === 'string' ? n.color : 'none',
       createdAt: Number(n.createdAt) || Date.now(),
       updatedAt: Number(n.updatedAt) || Date.now(),
       deletedAt: n.deletedAt ? Number(n.deletedAt) : null,

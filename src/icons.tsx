@@ -22,3 +22,7 @@ export const IconList = P('M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.
 export const IconChecklist = P('M3 5l2 2 3-3M3 12l2 2 3-3M3 19l2 2 3-3M11 6h10M11 13h10M11 20h10')
 export const IconNumbered = P('M10 6h11M10 12h11M10 18h11M4 4v4M3 18h3l-3 3h3')
 export const IconMore = P('M12 6h.01M12 12h.01M12 18h.01')
+export const IconGrid = P('M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z')
+export const IconRows = P('M4 5h16v5H4zM4 14h16v5H4z')
+export const IconPalette = P('M12 21a9 9 0 1 1 9-9c0 2.2-1.8 3-3.5 3H16a2 2 0 0 0-1.5 3.3A1.7 1.7 0 0 1 12 21zM7.5 11h.01M10 7h.01M14.5 7h.01M17 11h.01')
+export const IconCopy = P('M9 9h11v11H9zM5 15H4V4h11v1')

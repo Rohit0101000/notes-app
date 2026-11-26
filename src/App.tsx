@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as db from './db'
-import type { Note, SortKey, Theme } from './types'
+import { ACCENTS, NOTE_COLORS, type Accent, type Note, type NoteColor, type SortKey, type Theme, type View } from './types'
 import { Rendered, checklistProgress, continueList, preview, toggleLine } from './markdown'
 import {
-  IconBack, IconCheck, IconChecklist, IconDownload, IconList, IconMore, IconNotes, IconNumbered, IconPin,
+  IconBack, IconCheck, IconCopy, IconGrid, IconPalette, IconRows, IconChecklist, IconDownload, IconList, IconMore, IconNotes, IconNumbered, IconPin,
   IconPlus, IconRestore, IconSearch, IconSettings, IconSort, IconTag, IconTrash, IconUpload, IconX,
 } from './icons'
 
@@ -119,20 +119,41 @@ type Toast = { msg: string; action?: { label: string; run: () => void } } | null
 export default function App() {
   const route = useRoute()
   const [notes, setNotes] = useState<Note[] | null>(null)
-  const [theme, setTheme] = useLocal<Theme>('notes.theme', 'system')
+  const [theme, setTheme] = useLocal<Theme>('notes.theme.v2', 'dark')
   const [sort, setSort] = useLocal<SortKey>('notes.sort', 'updated')
+  const [accent, setAccent] = useLocal<Accent>('notes.accent', 'sunflower')
+  const [view, setView] = useLocal<View>('notes.view', 'grid')
   const [toast, setToast] = useState<Toast>(null)
   const toastTimer = useRef<number>(undefined)
   useKeyboardInset()
 
   useEffect(() => {
-    db.purgeOldTrash().then(db.getAll).then(setNotes)
+    db.purgeOldTrash()
+      .then(db.getAll)
+      .then((all) => {
+        setNotes(all)
+        // Text shared from another app (Android share sheet) or the "New note" icon shortcut.
+        const q = new URLSearchParams(location.search)
+        const shared = [q.get('text'), q.get('url')].filter(Boolean).join('\n')
+        if (['new', 'text', 'title', 'url'].some((k) => q.has(k))) {
+          history.replaceState(null, '', location.pathname + '#/')
+          const now = Date.now()
+          const n: Note = { id: db.newId(), title: q.get('title') ?? '', body: shared, tags: [], pinned: false, color: 'none', createdAt: now, updatedAt: now, deletedAt: null }
+          setNotes([...all, n])
+          db.put(n)
+          go('note/' + n.id + '?new')
+        }
+      })
   }, [])
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--accent', ACCENTS[accent] ?? ACCENTS.sunflower)
+  }, [accent])
 
   useEffect(() => {
     const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', dark ? '#121218' : '#f6f6fb'))
+    document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', dark ? '#0e0e10' : '#f7f5f0'))
   }, [theme])
 
   const showToast = useCallback((t: Toast) => {
@@ -168,7 +189,7 @@ export default function App() {
 
   const create = () => {
     const now = Date.now()
-    const n: Note = { id: db.newId(), title: '', body: '', tags: [], pinned: false, createdAt: now, updatedAt: now, deletedAt: null }
+    const n: Note = { id: db.newId(), title: '', body: '', tags: [], pinned: false, color: 'none', createdAt: now, updatedAt: now, deletedAt: null }
     save(n)
     go('note/' + n.id + '?new')
   }
@@ -190,21 +211,21 @@ export default function App() {
             {route.name === 'trash' ? (
               <TrashScreen notes={trashed} save={save} destroy={destroy} showToast={showToast} />
             ) : route.name === 'settings' ? (
-              <SettingsScreen theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
+              <SettingsScreen accent={accent} setAccent={setAccent} theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
             ) : (
-              <Home notes={active} sort={sort} setSort={setSort} />
+              <Home notes={active} sort={sort} setSort={setSort} view={view} setView={setView} save={save} trash={trash} />
             )}
           </main>
-          {route.name === 'home' && (
+          <div className="dock">
+            <nav className="tabbar">
+              <TabBtn active={route.name === 'home' || route.name === 'note'} onClick={() => go('', true)} icon={<IconNotes />} label="Notes" />
+              <TabBtn active={route.name === 'trash'} onClick={() => go('trash', true)} icon={<IconTrash />} label="Trash" badge={trashed.length || undefined} />
+              <TabBtn active={route.name === 'settings'} onClick={() => go('settings', true)} icon={<IconSettings />} label="Settings" />
+            </nav>
             <button className="fab" onClick={create} aria-label="New note">
               <IconPlus size={28} />
             </button>
-          )}
-          <nav className="tabbar">
-            <TabBtn active={route.name === 'home' || route.name === 'note'} onClick={() => go('', true)} icon={<IconNotes />} label="Notes" />
-            <TabBtn active={route.name === 'trash'} onClick={() => go('trash', true)} icon={<IconTrash />} label="Trash" badge={trashed.length || undefined} />
-            <TabBtn active={route.name === 'settings'} onClick={() => go('settings', true)} icon={<IconSettings />} label="Settings" />
-          </nav>
+          </div>
         </>
       )}
       {toast && (
@@ -227,12 +248,12 @@ function allTags(notes: Note[]) {
 
 function TabBtn(p: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string; badge?: number }) {
   return (
-    <button className={'tab' + (p.active ? ' active' : '')} onClick={p.onClick}>
+    <button className={'tab' + (p.active ? ' active' : '')} onClick={p.onClick} aria-label={p.label}>
       <span className="tab-icon">
         {p.icon}
         {p.badge ? <span className="badge">{p.badge > 99 ? '99+' : p.badge}</span> : null}
       </span>
-      <span>{p.label}</span>
+      <span className="tab-label">{p.label}</span>
     </button>
   )
 }
@@ -241,7 +262,27 @@ function TabBtn(p: { active: boolean; onClick: () => void; icon: React.ReactNode
 
 const SORT_LABEL: Record<SortKey, string> = { updated: 'Last edited', created: 'Date created', title: 'Title A–Z' }
 
-function Home({ notes, sort, setSort }: { notes: Note[]; sort: SortKey; setSort: (s: SortKey) => void }) {
+const COLOR_LABEL: Record<NoteColor, string> = { none: 'Default', sand: 'Sand', peach: 'Peach', rose: 'Rose', lilac: 'Lilac', sky: 'Sky', mint: 'Mint', lemon: 'Lemon' }
+
+function greeting() {
+  const h = new Date().getHours()
+  return h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
+}
+
+function ColorPicker({ value, onPick }: { value: NoteColor; onPick: (c: NoteColor) => void }) {
+  return (
+    <div className="swatches" role="radiogroup" aria-label="Note colour">
+      {NOTE_COLORS.map((c) => (
+        <button key={c} role="radio" aria-checked={value === c} aria-label={COLOR_LABEL[c]} className={'swatch' + (value === c ? ' on' : '')} data-color={c} onClick={() => onPick(c)}>
+          {value === c && <IconCheck size={16} />}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Home({ notes, sort, setSort, view, setView, save, trash }: { notes: Note[]; sort: SortKey; setSort: (s: SortKey) => void; view: View; setView: (v: View) => void; save: (n: Note) => void; trash: (n: Note) => void }) {
+  const [quick, setQuick] = useState<Note | null>(null)
   const [q, setQ] = useState('')
   const [tag, setTag] = useState<string | null>(null)
   const [sortOpen, setSortOpen] = useState(false)
@@ -269,11 +310,17 @@ function Home({ notes, sort, setSort }: { notes: Note[]; sort: SortKey; setSort:
   return (
     <>
       <header className="home-head">
+        <div className="kicker">{greeting()} · {new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' })}</div>
         <div className="title-row">
-          <h1>Notes</h1>
-          <button className="icon-btn soft" onClick={() => setSortOpen(true)} aria-label="Sort">
-            <IconSort />
-          </button>
+          <h1>Notes<span className="count">{notes.length}</span></h1>
+          <div className="head-actions">
+            <button className="icon-btn soft" onClick={() => setView(view === 'grid' ? 'list' : 'grid')} aria-label={view === 'grid' ? 'Show as list' : 'Show as grid'}>
+              {view === 'grid' ? <IconRows size={20} /> : <IconGrid size={20} />}
+            </button>
+            <button className="icon-btn soft" onClick={() => setSortOpen(true)} aria-label="Sort">
+              <IconSort size={20} />
+            </button>
+          </div>
         </div>
         <label className="search">
           <IconSearch size={20} />
@@ -305,16 +352,38 @@ function Home({ notes, sort, setSort }: { notes: Note[]; sort: SortKey; setSort:
           {pinned.length > 0 && (
             <>
               <div className="section-label"><IconPin size={14} /> Pinned</div>
-              <div className="list">{pinned.map((n) => <NoteCard key={n.id} note={n} q={q} />)}</div>
+              <div className={view === 'grid' ? 'grid' : 'list'}>{pinned.map((n) => <NoteCard key={n.id} note={n} q={q} onLongPress={setQuick} />)}</div>
             </>
           )}
           {others.length > 0 && (
             <>
               {pinned.length > 0 && <div className="section-label">Others</div>}
-              <div className="list">{others.map((n) => <NoteCard key={n.id} note={n} q={q} />)}</div>
+              <div className={view === 'grid' ? 'grid' : 'list'}>{others.map((n) => <NoteCard key={n.id} note={n} q={q} onLongPress={setQuick} />)}</div>
             </>
           )}
         </>
+      )}
+
+      {quick && (
+        <Sheet title={quick.title || 'Untitled'} onClose={() => setQuick(null)}>
+          <ColorPicker value={quick.color ?? 'none'} onPick={(c) => { const n = { ...quick, color: c }; save(n); setQuick(n) }} />
+          <button className="sheet-row" onClick={() => { save({ ...quick, pinned: !quick.pinned }); setQuick(null) }}>
+            <span>{quick.pinned ? 'Unpin' : 'Pin to top'}</span><IconPin size={20} />
+          </button>
+          <button className="sheet-row" onClick={() => {
+            const now = Date.now()
+            save({ ...quick, id: db.newId(), title: quick.title ? quick.title + ' (copy)' : '', pinned: false, createdAt: now, updatedAt: now })
+            setQuick(null)
+          }}>
+            <span>Make a copy</span><IconCopy size={20} />
+          </button>
+          <button className="sheet-row" onClick={() => { shareNote(quick); setQuick(null) }}>
+            <span>Share</span><IconUpload size={20} />
+          </button>
+          <button className="sheet-row danger" onClick={() => { trash(quick); setQuick(null) }}>
+            <span>Move to trash</span><IconTrash size={20} />
+          </button>
+        </Sheet>
       )}
 
       {sortOpen && (
@@ -338,11 +407,28 @@ function highlight(text: string, q: string) {
   return parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))
 }
 
-function NoteCard({ note, q }: { note: Note; q: string }) {
+function NoteCard({ note, q, onLongPress }: { note: Note; q: string; onLongPress: (n: Note) => void }) {
   const prog = checklistProgress(note.body)
   const text = preview(note.body)
+  const timer = useRef<number>(undefined)
+  const fired = useRef(false)
+  const start = useRef<[number, number]>([0, 0])
+  const cancel = () => clearTimeout(timer.current)
   return (
-    <button className="card" onClick={() => go('note/' + note.id)}>
+    <button
+      className="card"
+      data-color={note.color ?? 'none'}
+      onClick={() => { if (!fired.current) go('note/' + note.id) }}
+      onPointerDown={(e) => {
+        fired.current = false
+        start.current = [e.clientX, e.clientY]
+        timer.current = window.setTimeout(() => { fired.current = true; navigator.vibrate?.(10); onLongPress(note) }, 450)
+      }}
+      onPointerMove={(e) => { if (Math.hypot(e.clientX - start.current[0], e.clientY - start.current[1]) > 8) cancel() }}
+      onPointerUp={cancel}
+      onPointerCancel={cancel}
+      onContextMenu={(e) => { e.preventDefault(); if (!fired.current) { cancel(); fired.current = true; onLongPress(note) } }}
+    >
       <div className="card-top">
         <div className="card-title">{note.title ? highlight(note.title, q) : <span className="muted">Untitled</span>}</div>
         {note.pinned && <span className="pin-dot"><IconPin size={14} /></span>}
@@ -390,6 +476,7 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
   const [draft, setDraft] = useState(p.note)
   const [editing, setEditing] = useState(p.isNew || !p.note.body)
   const [menu, setMenu] = useState(false)
+  const [palette, setPalette] = useState(false)
   const [tagInput, setTagInput] = useState<string | null>(null)
   const ta = useRef<HTMLTextAreaElement>(null)
   const titleRef = useRef<HTMLTextAreaElement>(null)
@@ -530,13 +617,14 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
   const suggestions = p.allTags.filter((t) => !draft.tags.includes(t) && (!tagInput || t.includes(tagInput.toLowerCase().replace(/^#/, '')))).slice(0, 6)
 
   return (
-    <div className="editor">
+    <div className="editor" data-color={draft.color ?? 'none'}>
       <header className="ed-bar">
         <button className="icon-btn" onClick={back} aria-label="Back"><IconBack size={26} /></button>
         <div className="spacer" />
         <button className={'icon-btn' + (draft.pinned ? ' accent' : '')} onClick={() => update({ pinned: !draft.pinned })} aria-label={draft.pinned ? 'Unpin' : 'Pin'} aria-pressed={draft.pinned}>
           <IconPin />
         </button>
+        <button className="icon-btn" onClick={() => setPalette(true)} aria-label="Note colour"><IconPalette /></button>
         <button className="icon-btn" onClick={() => setMenu(true)} aria-label="More"><IconMore /></button>
         {editing && (
           <button className="done-btn" onClick={() => { flush(); setEditing(false); (document.activeElement as HTMLElement)?.blur() }}>Done</button>
@@ -554,8 +642,11 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
-              setEditing(true)
-              requestAnimationFrame(() => ta.current?.focus())
+              if (ta.current) ta.current.focus()
+              else {
+                setEditing(true)
+                requestAnimationFrame(() => ta.current?.focus())
+              }
             }
           }}
           onFocus={() => setEditing(true)}
@@ -617,6 +708,12 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
           <button onClick={() => insert('ol')} aria-label="Numbered list"><IconNumbered /></button>
           <button onClick={() => insert('todo')} aria-label="Checklist" className="accent"><IconChecklist /></button>
         </div>
+      )}
+
+      {palette && (
+        <Sheet title="Note colour" onClose={() => setPalette(false)}>
+          <ColorPicker value={draft.color ?? 'none'} onPick={(c) => { update({ color: c }); setPalette(false) }} />
+        </Sheet>
       )}
 
       {menu && (
@@ -705,7 +802,7 @@ function TrashScreen({ notes, save, destroy, showToast }: { notes: Note[]; save:
 
 /* ---------- Settings ---------- */
 
-function SettingsScreen(p: { theme: Theme; setTheme: (t: Theme) => void; sort: SortKey; setSort: (s: SortKey) => void; notes: Note[]; setNotes: (n: Note[]) => void; showToast: (t: Toast) => void }) {
+function SettingsScreen(p: { accent: Accent; setAccent: (a: Accent) => void; theme: Theme; setTheme: (t: Theme) => void; sort: SortKey; setSort: (s: SortKey) => void; notes: Note[]; setNotes: (n: Note[]) => void; showToast: (t: Toast) => void }) {
   const file = useRef<HTMLInputElement>(null)
 
   const exportAll = () => {
@@ -748,6 +845,14 @@ function SettingsScreen(p: { theme: Theme; setTheme: (t: Theme) => void; sort: S
               {t === 'system' ? 'Auto' : t[0].toUpperCase() + t.slice(1)}
             </button>
           ))}
+        </div>
+        <div className="accent-row">
+          <span>Accent</span>
+          <div className="accents">
+            {(Object.keys(ACCENTS) as Accent[]).map((a) => (
+              <button key={a} className={'accent-dot' + (p.accent === a ? ' on' : '')} style={{ background: ACCENTS[a] }} onClick={() => p.setAccent(a)} aria-label={a} aria-pressed={p.accent === a} />
+            ))}
+          </div>
         </div>
       </div>
 
