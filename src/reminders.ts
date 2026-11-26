@@ -1,4 +1,5 @@
 import type { Note } from './types'
+import { isNative, nativeAskNotify } from './native'
 
 export function reminderLabel(ts: number) {
   const d = new Date(ts)
@@ -42,11 +43,13 @@ export function calendarLink(n: Note, at: number) {
 
 export async function askNotify() {
   try {
+    if (isNative) return await nativeAskNotify()
     if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission()
   } catch { /* ignore */ }
 }
 
 export async function notify(n: Note) {
+  if (isNative) return false // Android alarms are scheduled ahead of time instead
   const title = n.title || 'Note reminder'
   const body = n.body.replace(/^\s*[-*] \[[ xX]\] /gm, '• ').replace(/^#+ /gm, '').slice(0, 140)
   try {

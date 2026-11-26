@@ -3,6 +3,7 @@ import * as db from './db'
 import { ACCENTS, NOTE_COLORS, type Accent, type Note, type NoteColor, type SortKey, type Theme, type View } from './types'
 import { checklistProgress, preview } from './markdown'
 import { LineEditor, parseLines, serialize, type Line, type LineEditorHandle } from './LineEditor'
+import { exitApp, isNative, onBackButton, onNotificationTap, setStatusBar, shareFile, shareText, syncNativeReminders } from './native'
 import { askNotify, calendarLink, notify, quickPicks, reminderLabel, toLocalInput } from './reminders'
 import { LockScreen, PinPad, biometricsAvailable, enrollBiometric, makeLock, readLock, writeLock, type LockConfig } from './Lock'
 import {
@@ -158,6 +159,7 @@ export default function App() {
   useEffect(() => {
     const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    if (isNative) setStatusBar(dark)
     document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', dark ? '#0e0e10' : '#f7f5f0'))
   }, [theme])
 
@@ -217,6 +219,22 @@ export default function App() {
     const t = setInterval(check, 15000)
     return () => clearInterval(t)
   }, [notes, save, showToast])
+
+  useEffect(() => {
+    if (isNative && notes) syncNativeReminders(notes).catch(() => {})
+  }, [notes])
+
+  // Android: hardware back button and taps on reminder notifications
+  useEffect(() => {
+    if (!isNative) return
+    onBackButton(() => {
+      if (document.querySelector('.sheet-wrap')) (document.querySelector('.sheet-wrap') as HTMLElement).click()
+      else if (pushed > 0) history.back()
+      else if (parseHash().name !== 'home') go('', true)
+      else exitApp()
+    })
+    onNotificationTap((id) => go('note/' + id))
+  }, [])
 
   // ----- app lock
   const hiddenAt = useRef(0)
@@ -838,6 +856,7 @@ function LockSettings({ lock, setLock, showToast }: { lock: LockConfig | null; s
 async function shareNote(n: Note) {
   const text = (n.title ? n.title + '\n\n' : '') + n.body
   try {
+    if (isNative) return await shareText(n.title || 'Note', text)
     if (navigator.share) await navigator.share({ title: n.title || 'Note', text })
     else await navigator.clipboard.writeText(text)
   } catch {
@@ -902,6 +921,10 @@ function SettingsScreen(p: { lock: LockConfig | null; setLock: (c: LockConfig | 
 
   const exportAll = () => {
     const data = JSON.stringify({ app: 'notes', version: 1, exportedAt: new Date().toISOString(), notes: p.notes }, null, 2)
+    if (isNative) {
+      shareFile(`notes-backup-${new Date().toISOString().slice(0, 10)}.json`, data).catch(() => p.showToast({ msg: 'Export was cancelled' }))
+      return
+    }
     const blob = new Blob([data], { type: 'application/json' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
