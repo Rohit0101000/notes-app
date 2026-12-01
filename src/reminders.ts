@@ -50,8 +50,9 @@ export async function askNotify() {
 
 export async function notify(n: Note) {
   if (isNative) return false // Android alarms are scheduled ahead of time instead
-  const title = n.title || 'Note reminder'
-  const body = n.body.replace(/^\s*[-*] \[[ xX]\] /gm, '• ').replace(/^#+ /gm, '').slice(0, 140)
+  const priv = !!localStorage.getItem('notes.lock') // with the lock on, don't show note text on the lock screen
+  const title = priv ? 'Note reminder' : n.title || 'Note reminder'
+  const body = priv ? 'Open Notes to see it' : n.body.replace(/^\s*[-*] \[[ xX]\] /gm, '• ').replace(/^#+ /gm, '').slice(0, 140)
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return false
     const reg = await navigator.serviceWorker?.getRegistration()

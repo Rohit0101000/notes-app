@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import type { Note } from './types'
+import { open, seal, type Sealed } from './crypto'
 
 const TRASH_DAYS = 30
 let dbp: Promise<IDBPDatabase> | null = null
@@ -15,21 +16,66 @@ function db() {
   return dbp
 }
 
+let dataKey: CryptoKey | null = null
+
+/** Set while the app is unlocked with encryption on; null otherwise. */
+export function setDataKey(k: CryptoKey | null) {
+  dataKey = k
+}
+export function getDataKey() {
+  return dataKey
+}
+
+const isSealed = (r: unknown): r is Sealed => !!r && typeof (r as Sealed).ct === 'string'
+
 export async function getAll(): Promise<Note[]> {
-  return (await db()).getAll('notes')
+  const rows = await (await db()).getAll('notes')
+  const key = dataKey
+  const out: Note[] = []
+  for (const r of rows) {
+    if (!isSealed(r)) out.push(r as Note)
+    else if (key) out.push(await open<Note>(r, key))
+    else throw new Error('Notes are locked')
+  }
+  return out
+}
+
+async function toRow(n: Note, key: CryptoKey | null) {
+  return key ? seal(n.id, n, key) : n
 }
 
 export async function put(note: Note) {
-  await (await db()).put('notes', note)
+  const key = dataKey // captured now, so a save that finishes after locking still encrypts
+  const row = await toRow(note, key)
+  await (await db()).put('notes', row)
 }
 
 export async function remove(id: string) {
   await (await db()).delete('notes', id)
 }
 
-export async function putMany(notes: Note[]) {
+export async function putMany(notes: Note[], key: CryptoKey | null = dataKey) {
+  const rows = await Promise.all(notes.map((n) => toRow(n, key)))
   const tx = (await db()).transaction('notes', 'readwrite')
-  await Promise.all([...notes.map((n) => tx.store.put(n)), tx.done])
+  await Promise.all([...rows.map((r) => tx.store.put(r)), tx.done])
+}
+
+/** Rewrites every stored note with the given key (null = store as plain text). */
+export async function rewriteAll(from: CryptoKey | null, to: CryptoKey | null) {
+  const prev = dataKey
+  dataKey = from
+  try {
+    const all = await getAll()
+    await putMany(all, to)
+  } finally {
+    dataKey = prev
+  }
+}
+
+export async function eraseAll() {
+  ;(await db()).close()
+  dbp = null
+  await new Promise((r) => { const q = indexedDB.deleteDatabase('notes-app'); q.onsuccess = q.onerror = q.onblocked = r })
 }
 
 /** Permanently removes notes that have been in the trash longer than 30 days. */

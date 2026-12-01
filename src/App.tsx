@@ -5,7 +5,7 @@ import { checklistProgress, preview } from './markdown'
 import { LineEditor, parseLines, serialize, type Line, type LineEditorHandle } from './LineEditor'
 import { exitApp, isNative, onBackButton, onNotificationTap, setStatusBar, shareFile, shareText, syncNativeReminders } from './native'
 import { askNotify, calendarLink, notify, quickPicks, reminderLabel, toLocalInput } from './reminders'
-import { LockScreen, PinPad, biometricsAvailable, enrollBiometric, makeLock, readLock, writeLock, type LockConfig } from './Lock'
+import { LockScreen, PinPad, biometricsAvailable, changePin, disableLock, enableLock, enrollBiometric, readLock, writeLock, type LockConfig } from './Lock'
 import {
   IconBack, IconBell, IconCalendar, IconLock, IconCheck, IconCopy, IconGrid, IconPalette, IconRows, IconChecklist, IconDownload, IconList, IconMore, IconNotes, IconNumbered, IconPin,
   IconPlus, IconRestore, IconSearch, IconSettings, IconSort, IconTag, IconTrash, IconUpload, IconX,
@@ -128,12 +128,13 @@ export default function App() {
   const [accent, setAccent] = useLocal<Accent>('notes.accent', 'sunflower')
   const [view, setView] = useLocal<View>('notes.view', 'grid')
   const [toast, setToast] = useState<Toast>(null)
-  const [lockCfg, setLockCfg] = useState<LockConfig | null>(readLock)
+  const [lockCfg, setLockCfg] = useState(readLock)
   const [locked, setLocked] = useState(() => !!readLock())
   const toastTimer = useRef<number>(undefined)
   useKeyboardInset()
 
-  useEffect(() => {
+  // Notes load only once unlocked: with the lock on they are encrypted until then.
+  const loadNotes = useCallback(() => {
     db.purgeOldTrash()
       .then(db.getAll)
       .then((all) => {
@@ -150,7 +151,20 @@ export default function App() {
           go('note/' + n.id + '?new')
         }
       })
+      .catch(() => setNotes([]))
   }, [])
+
+  useEffect(() => {
+    if (!readLock()) loadNotes()
+  }, [loadNotes])
+
+  // Locking: forget the key and the decrypted notes. Runs after the editor has saved and closed.
+  useEffect(() => {
+    if (locked) {
+      db.setDataKey(null)
+      setNotes(null)
+    }
+  }, [locked])
 
   useEffect(() => {
     document.documentElement.style.setProperty('--accent', ACCENTS[accent] ?? ACCENTS.sunflower)
@@ -255,10 +269,15 @@ export default function App() {
       <div className="app">
         <LockScreen
           config={lockCfg}
-          onUnlock={() => setLocked(false)}
+          onUnlock={(key, cfg) => {
+            db.setDataKey(key)
+            setLockCfg(cfg)
+            setLocked(false)
+            loadNotes()
+          }}
           onErase={async () => {
             writeLock(null)
-            await new Promise((r) => { const q = indexedDB.deleteDatabase('notes-app'); q.onsuccess = q.onerror = q.onblocked = r })
+            await db.eraseAll()
             location.replace(location.pathname)
           }}
         />
@@ -282,7 +301,7 @@ export default function App() {
             {route.name === 'trash' ? (
               <TrashScreen notes={trashed} save={save} destroy={destroy} showToast={showToast} />
             ) : route.name === 'settings' ? (
-              <SettingsScreen lock={lockCfg} setLock={(c) => { writeLock(c); setLockCfg(c) }} accent={accent} setAccent={setAccent} theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
+              <SettingsScreen lock={lockCfg && 'v' in lockCfg ? lockCfg : null} setLock={setLockCfg} accent={accent} setAccent={setAccent} theme={theme} setTheme={setTheme} sort={sort} setSort={setSort} notes={notes} setNotes={setNotes} showToast={showToast} />
             ) : (
               <Home notes={active} sort={sort} setSort={setSort} view={view} setView={setView} save={save} trash={trash} />
             )}
@@ -599,12 +618,15 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Focus once when a new note opens. (This used to re-run after every autosave, which
+  // jumped the cursor to the start while typing and made text come out backwards.)
   useEffect(() => {
     if (p.isNew) {
       if (p.note.body) body.current?.focusStart()
       else titleRef.current?.focus()
     }
-  }, [p.isNew, p.note.body])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useLayoutEffect(() => {
     const el = titleRef.current
@@ -687,7 +709,7 @@ function Editor(p: { note: Note; isNew: boolean; save: (n: Note) => void; destro
                 if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(tagInput) }
                 if (e.key === 'Escape') setTagInput(null)
               }}
-              onBlur={() => setTimeout(() => setTagInput((v) => { if (v !== null && v.trim()) addTag(v); return null }), 150)}
+              onBlur={(e) => { const v = e.currentTarget.value; setTimeout(() => { if (v.trim()) addTag(v); else setTagInput(null) }, 150) }}
             />
           )}
         </div>
@@ -783,72 +805,115 @@ function ReminderSheet({ note, onSet, onClose }: { note: Note; onSet: (at: numbe
 
 function LockSettings({ lock, setLock, showToast }: { lock: LockConfig | null; setLock: (c: LockConfig | null) => void; showToast: (t: Toast) => void }) {
   const [setup, setSetup] = useState<null | { step: 1 | 2; first?: string; err: number }>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [confirmOff, setConfirmOff] = useState(false)
   const [bioOk, setBioOk] = useState(false)
-  useEffect(() => { biometricsAvailable().then(setBioOk) }, [])
+  useEffect(() => { if (!isNative) biometricsAvailable().then(setBioOk) }, [])
 
-  const toggleBio = async () => {
-    if (!lock) return
-    if (lock.credId) { setLock({ ...lock, credId: null }); return }
-    try {
-      const id = await enrollBiometric()
-      setLock({ ...lock, credId: id })
-      showToast({ msg: 'Fingerprint unlock is on' })
-    } catch {
-      showToast({ msg: 'Fingerprint setup was cancelled' })
-    }
+  const run = async (label: string, fn: () => Promise<void>) => {
+    setBusy(label)
+    try { await fn() } finally { setBusy(null) }
   }
+
+  const toggleBio = () => run('Setting up fingerprint…', async () => {
+    const key = db.getDataKey()
+    if (!lock || !key) return
+    if (lock.wrapBio) {
+      const next = { ...lock, credId: null, bioSalt: null, wrapBio: null }
+      writeLock(next); setLock(next)
+      return
+    }
+    try {
+      setLock(await enrollBiometric(lock, key))
+      showToast({ msg: 'Fingerprint unlock is on' })
+    } catch (e) {
+      showToast({ msg: e instanceof Error && e.message === 'no-prf' ? "This phone can't unlock encrypted notes with a fingerprint. Use your PIN." : 'Fingerprint setup was cancelled' })
+    }
+  })
 
   const AFTER: [number, string][] = [[0, 'Right away'], [60, '1 min'], [300, '5 min']]
 
   return (
     <>
-      <div className="group-label">App lock</div>
+      <div className="group-label">Security</div>
       <div className="group">
         {!lock ? (
           <button className="group-row" onClick={() => setSetup({ step: 1, err: 0 })}>
-            <span className="row-ic"><IconLock size={20} /></span><span className="grow">Lock with a PIN</span>
+            <span className="row-ic"><IconLock size={20} /></span><span className="grow">Lock and encrypt with a PIN</span>
           </button>
         ) : (
           <>
-            <div className="group-row static"><span className="row-ic"><IconLock size={20} /></span><span className="grow">PIN lock is on</span></div>
+            <div className="group-row static"><span className="row-ic"><IconLock size={20} /></span><span className="grow">Locked and encrypted</span></div>
             {bioOk && (
-              <button className="group-row" onClick={toggleBio} role="switch" aria-checked={!!lock.credId}>
-                <span>Unlock with fingerprint</span><span className={'switch' + (lock.credId ? ' on' : '')} />
+              <button className="group-row" onClick={toggleBio} role="switch" aria-checked={!!lock.wrapBio}>
+                <span>Unlock with fingerprint</span><span className={'switch' + (lock.wrapBio ? ' on' : '')} />
               </button>
             )}
             <div className="group-row static col">
               <span>Lock again after leaving the app</span>
               <div className="seg mini">
                 {AFTER.map(([v, l]) => (
-                  <button key={v} className={lock.after === v ? 'on' : ''} onClick={() => setLock({ ...lock, after: v })}>{l}</button>
+                  <button key={v} className={lock.after === v ? 'on' : ''} onClick={() => { const n = { ...lock, after: v }; writeLock(n); setLock(n) }}>{l}</button>
                 ))}
               </div>
             </div>
             <button className="group-row" onClick={() => setSetup({ step: 1, err: 0 })}><span>Change PIN</span></button>
-            <button className="group-row danger-text" onClick={() => { setLock(null); showToast({ msg: 'App lock is off' }) }}><span>Turn off app lock</span></button>
+            <button className="group-row danger-text" onClick={() => setConfirmOff(true)}><span>Turn off lock and encryption</span></button>
           </>
         )}
       </div>
-      <p className="foot-note">The lock keeps other people out of the app on your phone. If you forget the PIN, the only way in is to erase your notes, so keep a backup.</p>
+      <p className="foot-note">
+        {lock
+          ? 'Your notes are stored encrypted on this phone. Without your PIN nobody can read them, and that includes you: a forgotten PIN means erasing your notes. Backups you export are not encrypted, so keep them somewhere private.'
+          : 'Turn this on to lock the app and store your notes encrypted with your PIN.'}
+      </p>
 
       {setup && (
-        <Sheet title={setup.step === 1 ? 'Choose a 4-digit PIN' : 'Enter it again'} onClose={() => setSetup(null)}>
+        <Sheet title={setup.step === 1 ? 'Choose a 6-digit PIN' : 'Enter it again'} onClose={() => setSetup(null)}>
           {setup.err > 0 && setup.step === 1 && <p className="sheet-info center">The PINs didn't match. Try again.</p>}
           <PinPad
             key={setup.step}
+            length={6}
             error={setup.step === 1 ? 0 : setup.err}
-            onDone={async (pin) => {
+            onDone={(pin) => {
               if (setup.step === 1) setSetup({ step: 2, first: pin, err: setup.err })
-              else if (pin === setup.first) {
-                const c = await makeLock(pin, lock)
-                setLock(c)
+              else if (pin !== setup.first) setSetup({ step: 1, err: setup.err + 1 })
+              else {
                 setSetup(null)
-                showToast({ msg: lock ? 'PIN changed' : 'App lock is on' })
-              } else setSetup({ step: 1, err: setup.err + 1 })
+                run(lock ? 'Changing PIN…' : 'Encrypting your notes…', async () => {
+                  if (lock) {
+                    setLock(await changePin(lock, db.getDataKey()!, pin))
+                    showToast({ msg: 'PIN changed' })
+                  } else {
+                    const { cfg, key } = await enableLock(pin)
+                    db.setDataKey(key)
+                    setLock(cfg)
+                    showToast({ msg: 'Lock is on. Your notes are encrypted.' })
+                  }
+                })
+              }
             }}
           />
         </Sheet>
       )}
+
+      {confirmOff && lock && (
+        <Sheet title="Turn off the lock?" onClose={() => setConfirmOff(false)}>
+          <p className="sheet-info">Anyone with your phone will be able to open Notes, and your notes will be stored without encryption.</p>
+          <button className="btn danger block" onClick={() => {
+            setConfirmOff(false)
+            run('Decrypting your notes…', async () => {
+              await disableLock(db.getDataKey()!)
+              db.setDataKey(null)
+              setLock(null)
+              showToast({ msg: 'Lock and encryption are off' })
+            })
+          }}>Turn off</button>
+          <button className="btn ghost block" onClick={() => setConfirmOff(false)}>Keep it on</button>
+        </Sheet>
+      )}
+
+      {busy && <div className="busy" role="status"><div className="spinner" />{busy}</div>}
     </>
   )
 }

@@ -29,11 +29,12 @@ export async function syncNativeReminders(notes: Note[]) {
   if (cancel.length) await LocalNotifications.cancel({ notifications: cancel.map((p) => ({ id: p.id })) })
   const add = want.filter((n) => !have.has(key(n)))
   if (!add.length) return
+  const priv = !!localStorage.getItem('notes.lock') // with the lock on, keep note text off the lock screen
   await LocalNotifications.schedule({
     notifications: add.map((n) => ({
       id: nid(n.id),
-      title: n.title || 'Note reminder',
-      body: n.body.replace(/^\s*[-*] \[[ xX]\] /gm, '• ').replace(/^#+ /gm, '').slice(0, 140) || 'Tap to open',
+      title: priv ? 'Note reminder' : n.title || 'Note reminder',
+      body: priv ? 'Open Notes to see it' : n.body.replace(/^\s*[-*] \[[ xX]\] /gm, '• ').replace(/^#+ /gm, '').slice(0, 140) || 'Tap to open',
       schedule: { at: new Date(n.remindAt!), allowWhileIdle: true },
       smallIcon: 'ic_stat_notes',
       extra: { noteId: n.id, at: n.remindAt },
