@@ -84,9 +84,11 @@ export const LineEditor = forwardRef<LineEditorHandle, Props>(function LineEdito
 
   useImperativeHandle(ref, () => ({
     focusStart() {
-      pending.current = [0, 0]
+      // Only defer to the next render when the row isn't there yet. A leftover pending caret
+      // used to snap back to the start after the first keystroke ("ook the hotelB").
       const el = refs.current[0]
-      if (el) { el.focus(); el.setSelectionRange(0, 0) }
+      if (el) { pending.current = null; el.focus(); el.setSelectionRange(0, 0) }
+      else pending.current = [0, 0]
     },
     setKind(k) {
       const i = Math.min(current.current, lines.length - 1)
@@ -167,7 +169,6 @@ export const LineEditor = forwardRef<LineEditorHandle, Props>(function LineEdito
     } else if (e.key === 'ArrowUp' && atStart && i > 0) {
       e.preventDefault()
       const l = lines[i - 1].text.length
-      pending.current = [i - 1, l]
       refs.current[i - 1]?.focus()
       refs.current[i - 1]?.setSelectionRange(l, l)
     } else if (e.key === 'ArrowDown' && el.selectionStart === el.value.length && i < lines.length - 1) {

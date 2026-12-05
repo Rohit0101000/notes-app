@@ -1,15 +1,17 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import type { Note } from './types'
-import { open, seal, type Sealed } from './crypto'
+import { open, seal, rand, type Sealed } from './crypto'
 
 const TRASH_DAYS = 30
 let dbp: Promise<IDBPDatabase> | null = null
 
 function db() {
   if (!dbp) {
-    dbp = openDB('notes-app', 1, {
+    dbp = openDB('notes-app', 2, {
       upgrade(d) {
-        d.createObjectStore('notes', { keyPath: 'id' })
+        if (!d.objectStoreNames.contains('notes')) d.createObjectStore('notes', { keyPath: 'id' })
+        // Photos, drawings and voice recordings, kept apart from the note text.
+        if (!d.objectStoreNames.contains('files')) d.createObjectStore('files', { keyPath: 'id' })
       },
     })
   }
@@ -51,7 +53,60 @@ export async function put(note: Note) {
 }
 
 export async function remove(id: string) {
-  await (await db()).delete('notes', id)
+  const d = await db()
+  const row = await d.get('notes', id)
+  let ids: string[] = []
+  if (row) {
+    try {
+      const n = isSealed(row) ? (dataKey ? await open<Note>(row, dataKey) : null) : (row as Note)
+      ids = n?.attachments?.map((a) => a.id) ?? []
+    } catch { /* ignore */ }
+  }
+  await d.delete('notes', id)
+  for (const f of ids) await d.delete('files', f)
+}
+
+/* ---------- attachment files (encrypted like notes when the lock is on) ---------- */
+
+interface FileRow { id: string; mime: string; data?: ArrayBuffer; iv?: Uint8Array; enc?: ArrayBuffer }
+
+async function fileRow(id: string, blob: Blob, key: CryptoKey | null): Promise<FileRow> {
+  const buf = await blob.arrayBuffer()
+  if (!key) return { id, mime: blob.type, data: buf }
+  const iv = rand(12)
+  const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(id) }, key, buf)
+  return { id, mime: blob.type, iv, enc }
+}
+
+async function rowBlob(r: FileRow, key: CryptoKey | null): Promise<Blob> {
+  if (r.data) return new Blob([r.data], { type: r.mime })
+  if (!key) throw new Error('Notes are locked')
+  const buf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: r.iv! as Uint8Array<ArrayBuffer>, additionalData: new TextEncoder().encode(r.id) }, key, r.enc!)
+  return new Blob([buf], { type: r.mime })
+}
+
+export async function putFile(id: string, blob: Blob) {
+  const row = await fileRow(id, blob, dataKey)
+  await (await db()).put('files', row)
+}
+
+export async function getFile(id: string): Promise<Blob | null> {
+  const r = (await (await db()).get('files', id)) as FileRow | undefined
+  return r ? rowBlob(r, dataKey) : null
+}
+
+export async function removeFile(id: string) {
+  await (await db()).delete('files', id)
+}
+
+export async function allFileIds(): Promise<string[]> {
+  return (await (await db()).getAllKeys('files')) as string[]
+}
+
+/** Deletes stored files that no note points to any more. */
+export async function cleanOrphanFiles(notes: Note[]) {
+  const used = new Set(notes.flatMap((n) => n.attachments?.map((a) => a.id) ?? []))
+  for (const id of await allFileIds()) if (!used.has(id)) await removeFile(id)
 }
 
 export async function putMany(notes: Note[], key: CryptoKey | null = dataKey) {
@@ -67,6 +122,11 @@ export async function rewriteAll(from: CryptoKey | null, to: CryptoKey | null) {
   try {
     const all = await getAll()
     await putMany(all, to)
+    const d = await db()
+    for (const id of (await d.getAllKeys('files')) as string[]) {
+      const r = (await d.get('files', id)) as FileRow
+      await d.put('files', await fileRow(id, await rowBlob(r, from), to))
+    }
   } finally {
     dataKey = prev
   }
@@ -109,6 +169,9 @@ export function parseBackup(text: string): Note[] {
       body: String(n.body ?? ''),
       tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
       pinned: !!n.pinned,
+      archived: !!n.archived,
+      folder: typeof n.folder === 'string' && n.folder ? n.folder : null,
+      attachments: Array.isArray(n.attachments) ? n.attachments.filter((a: any) => a && typeof a.id === 'string') : [],
       color: typeof n.color === 'string' ? n.color : 'none',
       remindAt: Number(n.remindAt) || null,
       reminded: !!n.reminded,
