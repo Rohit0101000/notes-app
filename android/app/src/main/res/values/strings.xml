@@ -4,4 +4,5 @@
     <string name="title_activity_main">Notes</string>
     <string name="package_name">com.rohit.notes</string>
     <string name="custom_url_scheme">com.rohit.notes</string>
+    <string name="widget_description">Pinned notes and quick buttons for a new note, voice note or drawing</string>
 </resources>

@@ -19,7 +19,11 @@ export default defineConfig({
         display: 'standalone',
         background_color: '#0e0e10',
         theme_color: '#0e0e10',
-        shortcuts: [{ name: 'New note', short_name: 'New note', url: './?new=1', icons: [{ src: 'icon-192.png', sizes: '192x192' }] }],
+        shortcuts: [
+          { name: 'New note', short_name: 'New note', url: './?new=1', icons: [{ src: 'icon-192.png', sizes: '192x192' }] },
+          { name: 'Voice note', short_name: 'Voice', url: './?voice=1', icons: [{ src: 'icon-192.png', sizes: '192x192' }] },
+          { name: 'Drawing', short_name: 'Draw', url: './?draw=1', icons: [{ src: 'icon-192.png', sizes: '192x192' }] },
+        ],
         share_target: { action: './', method: 'GET', params: { title: 'title', text: 'text', url: 'url' } },
         icons: [
           { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },

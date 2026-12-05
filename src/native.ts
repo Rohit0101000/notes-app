@@ -80,3 +80,54 @@ export async function shareText(title: string, text: string) {
   const { Share } = await import('@capacitor/share')
   await Share.share({ title, text })
 }
+
+/** Shares a binary file (photo, PDF, recording) through Android's share sheet. */
+export async function shareBinary(name: string, blob: Blob) {
+  const { Filesystem, Directory } = await import('@capacitor/filesystem')
+  const { Share } = await import('@capacitor/share')
+  const data = await new Promise<string>((res, rej) => {
+    const r = new FileReader()
+    r.onload = () => res(String(r.result).split(',')[1] ?? '')
+    r.onerror = rej
+    r.readAsDataURL(blob)
+  })
+  const safe = name.replace(/[\\/:*?"<>|]+/g, '-')
+  const f = await Filesystem.writeFile({ path: safe, data, directory: Directory.Cache })
+  await Share.share({ title: name, files: [f.uri] })
+}
+
+/* ---------- home screen widget (Android) ---------- */
+
+interface WidgetPlugin {
+  update(o: { json: string }): Promise<void>
+}
+let widget: WidgetPlugin | null = null
+
+/** Sends the pinned notes to the home screen widget. With the lock on, titles stay hidden. */
+export async function updateWidget(notes: Note[], locked: boolean) {
+  if (!isNative) return
+  if (!widget) {
+    const { registerPlugin } = await import('@capacitor/core')
+    widget = registerPlugin<WidgetPlugin>('NotesWidget')
+  }
+  const pinned = notes
+    .filter((n) => n.pinned && !n.deletedAt && !n.archived)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 6)
+    .map((n) => ({ id: n.id, title: n.title || firstLine(n.body) || 'Untitled', color: n.color ?? 'none' }))
+  await widget.update({ json: JSON.stringify({ locked, pinned }) }).catch(() => {})
+}
+
+const firstLine = (b: string) => b.split('\n').map((l) => l.replace(/^\s*([-*] (\[[ xX]\] )?|#+ |\d+[.)] )/, '').trim()).find(Boolean)?.slice(0, 60) ?? ''
+
+/** Links from the widget: com.rohit.notes://new, ://voice, ://note/<id> */
+export async function onAppLink(cb: (path: string) => void) {
+  const { App } = await import('@capacitor/app')
+  const handle = (url?: string) => {
+    if (!url || !url.startsWith('com.rohit.notes://')) return
+    cb(url.slice('com.rohit.notes://'.length))
+  }
+  App.addListener('appUrlOpen', (e) => handle(e.url))
+  const launch = await App.getLaunchUrl()
+  handle(launch?.url)
+}

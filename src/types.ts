@@ -11,12 +11,28 @@ export const ACCENTS = {
 } as const
 export type Accent = keyof typeof ACCENTS
 
+export type AttachmentKind = 'image' | 'drawing' | 'audio' | 'file'
+
+export interface Attachment {
+  id: string
+  kind: AttachmentKind
+  name: string
+  mime: string
+  size: number
+  createdAt: number
+  /** Seconds, for voice recordings. */
+  duration?: number
+}
+
 export interface Note {
   id: string
   title: string
   body: string
   tags: string[]
   pinned: boolean
+  archived?: boolean
+  folder?: string | null
+  attachments?: Attachment[]
   color?: NoteColor
   remindAt?: number | null
   reminded?: boolean
